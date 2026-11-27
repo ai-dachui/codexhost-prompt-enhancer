@@ -1,0 +1,7 @@
+dist/
+__pycache__/
+.env
+.env.*
+*.zip
+model-profile.json
+workspace.json

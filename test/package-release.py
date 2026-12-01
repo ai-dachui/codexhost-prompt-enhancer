@@ -12,7 +12,7 @@ def package(output):
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifestVersion"] == 2
     assert manifest["id"] == "codexhost-prompt-enhancer"
-    files = {"manifest.json", "README.md", "LICENSE"}
+    files = {"manifest.json", "README.md", "CHANGELOG.md", "LICENSE"}
     if "desktop" in manifest:
         files.add(manifest["desktop"]["script"])
     files.update(manifest.get("screenshots", []))

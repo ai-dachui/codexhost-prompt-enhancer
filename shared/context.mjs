@@ -1,5 +1,6 @@
 import { eligible, EDITOR_SELECTOR } from "./draft.mjs";
 import { normalizeText } from "./settings.mjs";
+import { CHAT_FORM, CHAT_TRANSCRIPT, CHAT_TURN, chatComposerRoot, desktopChat, unboundChatTurns } from "./chat-desktop.mjs";
 
 export const MAX_CONTEXT_MESSAGES = 8;
 export const MAX_MESSAGE_CODE_POINTS = 375;
@@ -131,25 +132,29 @@ function skipped(element) {
     !!element.closest('[hidden], [aria-hidden="true"], [inert]');
 }
 
-export function plainText(root) {
+export function plainText(root, trim = true) {
   let out = "";
+  let structuralEnd = false;
   const visit = (node) => {
     if (node.nodeType === 3) {
       out += node.nodeValue ?? "";
+      if (node.nodeValue) structuralEnd = false;
       return;
     }
-    if (node.nodeType !== 1 || (node !== root && skipped(node))) return;
+    if ((node.nodeType !== 1 && node.nodeType !== 11) || (node !== root && skipped(node))) return;
     if (node.tagName === "BR") {
       out += "\n";
+      structuralEnd = false;
       return;
     }
     const block = node !== root && BLOCK.has(node.tagName);
-    if (block && out && !out.endsWith("\n")) out += "\n";
+    if (block && out && !out.endsWith("\n")) { out += "\n"; structuralEnd = true; }
     for (const child of node.childNodes) visit(child);
-    if (block && out && !out.endsWith("\n")) out += "\n";
+    if (block && out && !out.endsWith("\n")) { out += "\n"; structuralEnd = true; }
   };
   visit(root);
-  return normalizeText(out).trim();
+  const text = normalizeText(out);
+  return trim ? text.trim() : structuralEnd ? text.slice(0, -1) : text;
 }
 
 function assistantKey(node) {
@@ -203,11 +208,11 @@ function collectWeb(container) {
   return items;
 }
 
-function collectDesktop(container) {
+function collectDesktop(container, boundary = "[data-app-action-timeline-scroll]") {
   const items = [];
   const selector = "[data-local-conversation-user-anchor], [data-local-conversation-final-assistant]";
   for (const node of container.querySelectorAll(selector)) {
-    if (node.closest("[data-app-action-timeline-scroll]") !== container) continue;
+    if (node.closest(boundary) !== container) continue;
     if (!shown(node) || isStreaming(node) || isToolOrSystem(node)) continue;
     if (node.hasAttribute("data-local-conversation-user-anchor")) {
       const bubble = [...node.querySelectorAll("[data-user-message-bubble]")].find(shown);
@@ -263,6 +268,10 @@ function desktopIdentity(editor) {
 
 export function inspectIdentity(editor, hostTarget) {
   if (!editor || !eligible(editor, hostTarget)) return { ok: false, reason: "unrecognized" };
+  if (hostTarget === "desktop" && chatComposerRoot(editor)) {
+    const chat = desktopChat(editor.ownerDocument);
+    return chat?.editor === editor ? { ...chat, ok:true } : { ok:false, reason:"unrecognized" };
+  }
   return hostTarget === "web" ? webIdentity(editor) : desktopIdentity(editor);
 }
 
@@ -274,6 +283,11 @@ export function identityHolds(editor, hostTarget, identity) {
 }
 
 export function sameMessages(container, items) {
+  if (container && items.some(item => item.chatDesktop)) {
+    const current = new Map(chatMessages(container).map(item => [item.key, item]));
+    return items.every(item => current.get(item.key)?.node === item.node &&
+      current.get(item.key).text === (item.sourceText ?? item.text));
+  }
   return items.every((item) => item.node?.isConnected && container.contains(item.node) &&
     plainText(item.node) === (item.sourceText ?? item.text) && currentKey(item.node, item.role) === item.key);
 }
@@ -281,7 +295,107 @@ export function sameMessages(container, items) {
 export function readScopedContext(editor, hostTarget) {
   const identity = inspectIdentity(editor, hostTarget);
   if (!identity.ok) return { ok: false, reason: "unrecognized" };
-  const recent = takeRecent(hostTarget === "web" ? collectWeb(identity.container) : collectDesktop(identity.container));
+  const recent = takeRecent(identity.source === "chatgpt" ? chatMessages(identity.container) :
+    hostTarget === "web" ? collectWeb(identity.container) : collectDesktop(identity.container));
   if (!recent.items.length) return { ok: false, reason: recent.reason };
   return { ok: true, identity, items: recent.items };
+}
+
+function chatMessages(container) {
+  if (!container) return [];
+  const messages = new Map();
+  const ownerSelector = "[data-message-id][data-message-author-role]";
+  const bodies = '[data-user-message-bubble],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"],[data-writing-block-variant]';
+  for (const node of container.querySelectorAll(ownerSelector + "," + bodies)) {
+    const transcript = node.closest(CHAT_TRANSCRIPT) || node.closest('[data-thread-find-target="conversation"]');
+    const turn = node.closest(CHAT_TURN);
+    if (transcript ? transcript !== container : !turn || !container.contains(turn)) continue;
+    if (node.closest('[data-rail-chat-transcript],[role="dialog"]') || !shown(node) || isStreaming(node)) continue;
+    const owner = node.closest(ownerSelector);
+    if (owner && node !== owner) continue;
+    const role = owner?.getAttribute("data-message-author-role") || (node.hasAttribute("data-user-message-bubble") ? "user" : "assistant");
+    if (!["user","assistant"].includes(role) || node.parentElement?.closest(bodies)) continue;
+    const selected = node.closest("[data-chatgpt-selection-message-id]");
+    const id = owner?.getAttribute("data-message-id") || selected?.getAttribute("data-chatgpt-selection-message-id") ||
+      turn?.getAttribute("data-chatgpt-conversation-turn-id");
+    if (!id) continue;
+    const body = role === "user" ? node.querySelector("[data-user-message-bubble]") || node : owner || selected || node;
+    const key = role + ":" + id, text = plainText(body);
+    if (text && !messages.has(key)) messages.set(key, {role, key, text, node:body, chatDesktop:true});
+  }
+  return [...messages.values()];
+}
+
+// A turn may contain a rendered card with no separately identified message.
+// Such rows support local navigation; they are never passed to the model as messages.
+function chatNavigation(container, messages) {
+  if (!container) return [];
+  const covered = new Set(messages.map(m => m.node.closest(CHAT_TURN)));
+  const answers = new Set(messages.filter(m => m.role==="assistant").map(m => m.node.closest(CHAT_TURN)));
+  const rows = [...messages];
+  for (const turn of container.querySelectorAll(CHAT_TURN)) {
+    if (!shown(turn) || turn.closest('[data-rail-chat-transcript],[role="dialog"]')) continue;
+    const outer = turn.closest(CHAT_TRANSCRIPT);
+    if (outer && outer !== container) continue;
+    const id = turn.getAttribute("data-chatgpt-conversation-turn-id");
+    if (!id) continue;
+    const heading = !answers.has(turn) && turn.querySelector('[data-conversation-role="assistant"]');
+    if (heading && shown(heading)) {
+      const content = heading.nextElementSibling;
+      rows.push({node:content && shown(content) ? content : heading, role:"assistant",
+        key:"answer-heading:"+id, text:(content && plainText(content)) || "查看本轮回复"});
+      continue;
+    }
+    if (covered.has(turn)) continue;
+    const text = plainText(turn);
+    if (text) rows.push({node:turn, role:"turn", key:"turn:"+id, text});
+  }
+  if (rows.length > messages.length) rows.sort((a,b) =>
+    a.node === b.node ? 0 : a.node.compareDocumentPosition(b.node) & 4 ? -1 : 1);
+  return rows;
+}
+
+export function workbenchSurface(doc, editor, hostTarget) {
+  if (hostTarget !== "desktop") return null;
+  const chat = desktopChat(doc);
+  if (!chat?.container && !chat?.sessionId) {
+    const turns = unboundChatTurns(doc);
+    if (turns) return {source:"chatgpt", container:turns, sessionId:"", form:null,
+      messages:()=>[], navigation:()=>chatNavigation(turns,chatMessages(turns))};
+  }
+  if (chat) return { ...chat, messages: () => chatMessages(chat.container),
+    navigation: messages => chatNavigation(chat.container, messages) };
+
+  const selector = "[data-codex-composer-root]";
+  let root = editor?.closest(selector);
+  if (!root) {
+    const roots = [...doc.querySelectorAll(selector)].filter(node => shown(node) && !node.closest(CHAT_FORM));
+    if (roots.length !== 1) return null;
+    root = roots[0];
+  }
+  if (chatComposerRoot(root)) return null;
+  const identity = editor && root.contains(editor) ? desktopIdentity(editor) : null;
+  let container = identity?.ok ? identity.container : null;
+  let boundary = "[data-app-action-timeline-scroll]";
+  const portals = [...root.children].filter(node => node.hasAttribute("data-above-composer-portal"));
+  const id = portals.length===1 && portals[0].getAttribute("data-above-composer-conversation-id");
+  const sessionId = id && !id.startsWith("draft-") ? id : "";
+  if (!container && sessionId) {
+    // A separate footer can belong to a transcript with the exact same annotation ID.
+    boundary = '[data-app-action-timeline-scroll],[data-thread-find-target="conversation"]';
+    const owners = new Set();
+    for (const mark of doc.querySelectorAll("[data-response-annotation-conversation]")) {
+      if (mark.getAttribute("data-response-annotation-conversation") !== sessionId) continue;
+      const region = mark.closest(boundary);
+      if (region && shown(region) && !region.closest('[data-rail-chat-transcript],[role="dialog"]')) owners.add(region);
+    }
+    if (owners.size===1) {
+      const [region]=owners;
+      const ids=[region,...region.querySelectorAll("[data-response-annotation-conversation]")]
+        .filter(node=>node.hasAttribute("data-response-annotation-conversation") && node.closest(boundary)===region);
+      if (ids.every(node=>node.getAttribute("data-response-annotation-conversation")===sessionId)) container=region;
+    }
+  }
+  return { source: "codex", editor, form: root, anchor: root, container,
+    sessionId, messages: () => container ? collectDesktop(container,boundary) : [] };
 }

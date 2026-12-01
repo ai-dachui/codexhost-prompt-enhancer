@@ -50,7 +50,8 @@ export async function runJob(api, method, params, signal, options = {}) {
   }
 }
 
-export function requestEnhancement(api, text, signal, evidence, template) {
-  const params = { text, ...(evidence?.length ? { evidence } : {}), ...(template ? { template } : {}) };
+export function requestEnhancement(api, text, signal, evidence, template, previewDigest) {
+  const params = { text, ...(evidence?.length ? { evidence } : {}), ...(template ? { template } : {}),
+    ...(previewDigest ? { previewDigest } : {}) };
   return runJob(api, "startEnhance", params, signal, { legacy: template === undefined });
 }

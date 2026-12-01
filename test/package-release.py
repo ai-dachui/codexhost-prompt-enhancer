@@ -13,6 +13,9 @@ def package(output):
     assert manifest["manifestVersion"] == 2
     assert manifest["id"] == "codexhost-prompt-enhancer"
     files = {"manifest.json", "README.md", "LICENSE"}
+    if "desktop" in manifest:
+        files.add(manifest["desktop"]["script"])
+    files.update(manifest.get("screenshots", []))
     for folder in ("backend", "page", "shared", "widget"):
         files.update(p.relative_to(ROOT).as_posix() for p in (ROOT / folder).iterdir()
                      if p.is_file() and p.suffix in {".mjs", ".css"})
@@ -20,6 +23,13 @@ def package(output):
         assert manifest[surface]["entry"] in files
         if "style" in manifest[surface]:
             assert manifest[surface]["style"] in files
+    for name in files:
+        assert "knowledge" not in Path(name).stem.casefold(), f"Private module in release: {name}"
+        if Path(name).suffix in {".mjs", ".js", ".json", ".md", ".css"}:
+            source = (ROOT / name).read_text(encoding="utf-8")
+            assert "app.notion.com" not in source and "notion.so" not in source, f"Notion URL in release: {name}"
+    for name in manifest.get("screenshots", []):
+        assert (ROOT / name).stat().st_size <= 512 * 1024
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "w") as archive:
         for name in ["manifest.json", *sorted(files - {"manifest.json"})]:

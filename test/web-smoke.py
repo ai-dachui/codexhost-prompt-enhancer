@@ -19,6 +19,13 @@ class Provider:
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/v1/models":
+                    self.send_error(404);return
+                data=json.dumps({"data":[{"id":"fixture-model"},{"id":"fixture-alt"}]}).encode()
+                self.send_response(200);self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data)
+
             def do_POST(self):
                 # This process receives only the test model key and synthetic text.
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -89,7 +96,7 @@ def update_zip(page, host_dir, archive):
     browse_plugins(page)
 
 
-def check_large_workspace(page, args):
+def check_large_workspace(page, args, plugin_name):
     data_root = args.host_dir.resolve()
     folder = (data_root / "host-extension-data" / "codexhost-prompt-enhancer").resolve()
     assert data_root in folder.parents and (folder / "model-profile.json").exists()
@@ -104,7 +111,9 @@ def check_large_workspace(page, args):
     assert 500 * 1024 < len(payload) <= 512 * 1024
     (folder / "workspace.json").write_bytes(payload)
     browse_plugins(page)
-    panel = open_settings(page, "Prompt 增强")
+    if "个人版" in plugin_name:
+        page.get_by_text(re.compile(r"^已安装\s*\(")).click()
+    panel = open_settings(page, plugin_name)
     panel.locator("[data-sample]").select_option("extent-30", timeout=9000)
     assert len(panel.locator("[data-draft]").input_value()) == 5500
     print(f"Web Host getWorkspace: loaded and selected a sample from {len(payload)} byte workspace")
@@ -112,7 +121,7 @@ def check_large_workspace(page, args):
 
 def details(page, name):
     # Filter to the marketplace card to avoid the tab with the same title.
-    page.get_by_role("button", name=re.compile(name)).filter(has_text="Danny").click(timeout=8000)
+    page.get_by_role("button", name=re.compile(re.escape(name))).filter(has_text="dachui" if name=="Prompt++" else "Danny").click(timeout=8000)
     return page.get_by_role("dialog").filter(has=page.get_by_role("switch", name=name, exact=True))
 
 
@@ -150,17 +159,21 @@ def workflow(page, args, provider):
             preference.click()
         expect(preference).to_have_attribute("aria-checked", "true")
         dialog.get_by_role("button", name="关闭", exact=True).click()
-    card = page.get_by_role("button", name=re.compile("Prompt 增强")).filter(has_text="Danny")
+    with ZipFile(args.zip) as package:
+        manifest = json.loads(package.read("manifest.json"))
+    plugin_name = manifest["name"]["zh-CN"]
+    card = page.get_by_role("button", name=re.compile(re.escape(plugin_name))).filter(has_text=manifest["author"])
     if args.legacy:
         update_zip(page, args.host_dir, args.zip)
     elif not args.installed:
         import_zip(page, args.zip)
-    with ZipFile(args.zip) as package:
-        version = json.loads(package.read("manifest.json"))["version"]
+    if "个人版" in plugin_name:
+        page.get_by_text(re.compile(r"^已安装\s*\(")).click()
+    version = manifest["version"]
     expect(card).to_contain_text(f"v{version}")
-    panel = open_settings(page, "Prompt 增强", require_enabled=bool(args.legacy))
+    panel = open_settings(page, plugin_name, require_enabled=bool(args.legacy))
     q = panel.locator
-    q(".pe-connection > summary").click()
+    q("[data-open-model]").click()
     expect(q('input[name="baseUrl"]')).to_be_enabled(timeout=8000)
     if args.legacy:
         expect(q('input[name="baseUrl"]')).to_have_value(provider.endpoint)
@@ -179,12 +192,14 @@ def workflow(page, args, provider):
     if not args.legacy:
         q('button[type="submit"]').click()
         expect(q("[data-model-status]")).to_contain_text("设置已保存")
-    q(".pe-connection > summary").click()
+    q("[data-close-model]").click()
 
     q("[data-sample]").select_option("dev-docs")
     q("[data-trial-template]").select_option("editing")
+    q("[data-edit-instruction]").click()
     q("[data-system]").fill("未保存的合成系统指令")
-    q("[data-preview] > summary").click()
+    q("[data-try-instruction]").click()
+    q("[data-open-preview]").click()
     expect(q("[data-payload]")).to_contain_text("未保存的合成系统指令")
     expected = json.loads(q("[data-payload]").inner_text())
     assert len(provider.calls) == 1
@@ -197,7 +212,6 @@ def workflow(page, args, provider):
     provider.release.set()
     expect(q("[data-trial-result]")).to_be_visible(timeout=10000)
     assert provider.calls[1][2] == expected
-    q("[data-trial-result] > summary").click()
     expect(q("[data-diff]")).to_contain_text("合成改写完成")
     q("[data-compare]").click()
     expect(q("[data-answers]")).to_contain_text("增强稿回答", timeout=10000)
@@ -214,7 +228,7 @@ def workflow(page, args, provider):
         })
         page.set_viewport_size({"width": 1280, "height": 1000})
 
-    q("[data-batch] > summary").click()
+    q("#pe-batch-tab").click()
     q('[data-batch-templates] input[value="light"]').check()
     q('[data-batch-templates] input[value="development"]').check()
     q("[data-run-batch]").click()
@@ -256,13 +270,15 @@ def workflow(page, args, provider):
     expect(composer).to_have_text(original, timeout=8000)
     composer.fill("")
     print("Web composer: temporary template, literal URL, before/after, draft write-back and undo passed")
-    check_large_workspace(page, args)
+    check_large_workspace(page, args, plugin_name)
     browse_plugins(page)
-    dialog = details(page, "Prompt 增强")
+    if "个人版" in plugin_name:
+        page.get_by_text(re.compile(r"^已安装\s*\(")).click()
+    dialog = details(page, plugin_name)
     if args.legacy:
         expect(dialog.get_by_role("switch", name="展示历史消息预览")).to_have_attribute("aria-checked", "true")
-    dialog.get_by_role("switch", name="Prompt 增强", exact=True).click()
-    expect(dialog.get_by_role("switch", name="Prompt 增强", exact=True)).to_have_attribute("aria-checked", "false")
+    dialog.get_by_role("switch", name=plugin_name, exact=True).click()
+    expect(dialog.get_by_role("switch", name=plugin_name, exact=True)).to_have_attribute("aria-checked", "false")
     dialog.get_by_role("button", name="关闭", exact=True).click()
     page.get_by_role("button", name="新建会话", exact=True).first.click(timeout=8000)
     expect(page.locator(".pe-widget")).to_have_count(0)

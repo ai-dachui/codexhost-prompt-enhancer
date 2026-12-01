@@ -1,52 +1,178 @@
 {
-    "manifestVersion":  2,
-    "id":  "codexhost-prompt-enhancer",
-    "version":  "1.3.1",
-    "repository":  "https://github.com/ai-dachui/codexhost-prompt-enhancer",
-    "author":  "Danny",
-    "name":  {
-                 "en":  "Prompt Enhancer",
-                 "zh-CN":  "Prompt 增强"
-             },
-    "description":  {
-                        "en":  "Rewrite drafts in place, manage templates, and try individual or batch rewrites with your model.",
-                        "zh-CN":  "原位增强聊天草稿，管理模板，并使用自己的模型单条或批量试跑。"
-                    },
-    "details":  {
-                    "en":  "## Getting started\n\n1. Save a Chat Completions URL and model ID in **Prompt Enhancer**. Test the connection before trying a rewrite.\n2. Edit system instructions and the draft template. Try a saved template or unsaved editor contents with synthetic examples.\n3. In chat, use the left button for optional history, the center button to enhance or cancel, and the right button for a one-run template. Review the result or restore the original draft.\n4. Open **Batch trials** to run selected examples and templates sequentially. Stop to keep completed results.",
-                    "zh-CN":  "## 使用方式\n\n1. 在 **Prompt 增强** 独立页保存 Chat Completions 地址和模型 ID，点击 **测试模型** 检查连通性。\n2. 编辑系统指令与草稿模板。使用内置合成样例，试跑已保存模板或仍在编辑的内容。\n3. 回到聊天。左键选择是否参考历史，中键增强或取消，右键选择本次模板。写回后可看前后或撤销。\n4. 展开 **批量试跑**，按样例与模板串行生成。停止后可继续查看已完成结果。"
-                },
-    "categories":  [
-                       "tools",
-                       "workflow"
-                   ],
-    "settingsSchema":  [
-                           {
-                               "key":  "previewHistory",
-                               "type":  "boolean",
-                               "label":  {
-                                             "en":  "Show history preview",
-                                             "zh-CN":  "展示历史消息预览"
-                                         },
-                               "default":  false
-                           }
-                       ],
-    "page":  {
-                 "apiVersion":  1,
-                 "entry":  "page/index.mjs",
-                 "style":  "shared/style.css",
-                 "title":  {
-                               "en":  "Prompt Enhancer",
-                               "zh-CN":  "Prompt 增强"
-                           }
-             },
-    "widget":  {
-                   "apiVersion":  1,
-                   "entry":  "widget/index.mjs",
-                   "style":  "shared/style.css"
-               },
-    "backend":  {
-                    "apiVersion":  1,
-                    "entry":  "backend/index.mjs"
-                }
+  "manifestVersion": 2,
+  "id": "codexhost-prompt-enhancer",
+  "version": "1.4.0",
+  "repository": "https://github.com/ai-dachui/codexhost-prompt-enhancer",
+  "author": "dachui",
+  "name": {
+    "en": "Prompt++",
+    "zh-CN": "Prompt++"
+  },
+  "description": {
+    "en": "Rewrite chat drafts, test templates, reuse saved prompts, and navigate long conversations.",
+    "zh-CN": "原位改写聊天草稿、试跑模板、复用已收藏的提示词，并用小地图和书签导航长对话。"
+  },
+  "details": {
+    "en": "## Get started\n\n1. Connect an OpenAI-compatible or Claude Messages model.\n2. Edit templates and try them with single or batch samples.\n3. Use Prompt Enhance in chat. Remember your template and history preference.\n4. On Desktop, open Chat Tools for the prompt library and conversation map.\n5. Enable local rewrite history to review previous drafts and results.\n\nIf Prompt++ helps, [give it a star on GitHub](https://github.com/ai-dachui/codexhost-prompt-enhancer).",
+    "zh-CN": "## 使用方式\n\n1. 连接 OpenAI 兼容或 Claude Messages 模型，拉取或手填模型。\n2. 编辑模板，用示例单条或批量试跑。\n3. 在聊天输入框点击增强，支持恢复原文；桌面端会记住上次选用的模板和参考历史偏好。\n4. 在桌面端打开聊天工具，搜索、复用提示词，或用小地图和书签定位原文。\n5. 按需启用本机改写记录，查看原稿和结果。\n\n如果 Prompt++ 对你有用，欢迎 [在 GitHub 点个 Star](https://github.com/ai-dachui/codexhost-prompt-enhancer)。"
+  },
+  "categories": [
+    "tools",
+    "workflow"
+  ],
+  "settingsSchema": [
+    {
+      "key": "lastEnhanceTemplateId",
+      "type": "string",
+      "default": "",
+      "label": {
+        "en": "Remembered enhancement template ID",
+        "zh-CN": "记住的增强模板 ID"
+      }
+    },
+    {
+      "key": "useRecentChatHistory",
+      "type": "boolean",
+      "default": false,
+      "label": {
+        "en": "Use current chat history when enhancing",
+        "zh-CN": "增强时参考当前聊天历史"
+      }
+    },
+    {
+      "key": "showEnhanceSuccess",
+      "type": "boolean",
+      "default": false,
+      "label": {
+        "en": "Show completion notice after enhancing",
+        "zh-CN": "增强完成后显示提示条"
+      }
+    },
+    {
+      "key": "workbenchShortcut",
+      "type": "select",
+      "default": "none",
+      "label": {
+        "en": "Pinned desktop tool",
+        "zh-CN": "固定的桌面工具"
+      },
+      "options": [
+        {
+          "value": "none",
+          "label": {
+            "en": "Default",
+            "zh-CN": "默认入口"
+          }
+        },
+        {
+          "value": "library",
+          "label": {
+            "en": "Prompt library",
+            "zh-CN": "提示词库"
+          }
+        },
+        {
+          "value": "chat",
+          "label": {
+            "en": "Minimap",
+            "zh-CN": "小地图"
+          }
+        },
+        {
+          "value": "settings",
+          "label": {
+            "en": "Enhancement options",
+            "zh-CN": "增强选项"
+          }
+        }
+      ]
+    },
+    {
+      "key": "rightRailStyle",
+      "type": "select",
+      "default": "corner",
+      "label": {
+        "en": "Right floating control style",
+        "zh-CN": "右侧悬浮外观"
+      },
+      "options": [
+        {
+          "value": "corner",
+          "label": {
+            "en": "Icon with corner button",
+            "zh-CN": "主图标＋角标"
+          }
+        },
+        {
+          "value": "vertical",
+          "label": {
+            "en": "Vertical edge tab",
+            "zh-CN": "纵向贴边"
+          }
+        }
+      ]
+    },
+    {
+      "key": "composerPlacement",
+      "type": "string",
+      "default": "auto",
+      "label": {
+        "en": "Enhancer placement (auto, inline, floating)",
+        "zh-CN": "增强位置（auto / inline / floating）"
+      }
+    },
+    {
+      "key": "promptLibraryScope",
+      "type": "string",
+      "label": {
+        "en": "Local library profile",
+        "zh-CN": "本机提示词库范围"
+      },
+      "default": "本机个人库"
+    },
+    {
+      "key": "previewHistory",
+      "type": "boolean",
+      "label": {
+        "en": "Show history preview",
+        "zh-CN": "展示历史消息预览"
+      },
+      "default": false
+    },
+    {
+      "key": "saveRewriteHistory",
+      "type": "boolean",
+      "default": false,
+      "label": {
+        "en": "Keep local rewrite history",
+        "zh-CN": "在本机保留改写记录"
+      }
+    }
+  ],
+  "page": {
+    "apiVersion": 1,
+    "entry": "page/index.mjs",
+    "style": "shared/style.css",
+    "title": {
+      "en": "Prompt++",
+      "zh-CN": "Prompt++"
+    }
+  },
+  "widget": {
+    "apiVersion": 1,
+    "entry": "widget/index.mjs",
+    "style": "shared/style.css"
+  },
+  "backend": {
+    "apiVersion": 1,
+    "entry": "backend/index.mjs"
+  },
+  "desktop": {
+    "apiVersion": 1,
+    "script": "desktop.js"
+  },
+  "screenshots": [
+    "docs/images/prompt-plus-trials.png",
+    "docs/images/prompt-plus-tools.png"
+  ]
 }

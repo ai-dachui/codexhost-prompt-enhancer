@@ -1,5 +1,7 @@
 export const extraEn = {
+  clipboardUnavailable: "Could not copy the result. Select the text to copy it manually.",
   chooseMessages: "Choose messages", chooseTemplate: "Choose a template for this run", followDefault: "Follow default",
+  rewriteTemplate:"Template",confirmHistory:"Confirm and enhance",loadingTemplates:"Loading…",openPromptLibrary:"Prompt library",optionSaveFailed:"Could not save the selection. Please try again.",
   noTemplateHistory: "This template omits chat history.", historyUnavailable: "History is unavailable for this conversation.",
   historyChanged: "The loaded history changed. Review the selection and click Enhance again.",
   reviewHistory: "Review the selected messages, then click Enhance again.",
@@ -35,7 +37,9 @@ export const extraEn = {
 };
 
 export const extraZh = {
+  clipboardUnavailable: "无法复制。可选中改写稿正文手动复制。",
   chooseMessages: "选择消息", chooseTemplate: "选择本次模板", followDefault: "跟随默认",
+  rewriteTemplate:"改写模板",confirmHistory:"确认并增强",loadingTemplates:"读取中…",openPromptLibrary:"打开提示词库",optionSaveFailed:"选择未保存，请重试。",
   noTemplateHistory: "本次模板不附带聊天历史。", historyUnavailable: "当前会话无法读取历史。",
   historyChanged: "已加载的历史有变化，请核对选择后再次点击增强。",
   reviewHistory: "请核对要附带的消息，然后再次点击增强。",

@@ -2,28 +2,30 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { completionUrl, DEFAULT_PROMPT, MAX_PROMPT_LENGTH, normalizeText } from "../shared/settings.mjs";
+import { validRates } from "./usage.mjs";
 import {
   acceptsHistory, BUILTIN_SAMPLES, BUILTIN_TEMPLATES, failure, legacyTemplate,
   validDraft, validId, validName, validateTemplate,
 } from "../shared/templates.mjs";
 
-const initial = { baseUrl: "", model: "", prompt: DEFAULT_PROMPT, apiKey: "", revision: 0, reasoningEffort: "", capability: null };
+const initial = { baseUrl: "", model: "", apiFormat: "openai", prompt: DEFAULT_PROMPT, apiKey: "", revision: 0, reasoningEffort: "", capability: null };
 const MAX_WORKSPACE_BYTES = 512 * 1024;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const validRevision = (value) => Number.isSafeInteger(value) && value >= 0;
 const validPrompt = (value) => typeof value === "string" && Boolean(value.trim()) && value.length <= MAX_PROMPT_LENGTH;
 const validKey = (value) => typeof value === "string" && value.length <= 4096 && !/[\r\n]/.test(value);
 
-export function modelForm(input, current, { test = false } = {}) {
-  const { baseUrl, model, apiKey = "", clearApiKey = false } = input ?? {};
+export function modelForm(input, current, { test = false, list = false } = {}) {
+  const { baseUrl, model, apiFormat = "openai", apiKey = "", clearApiKey = false } = input ?? {};
+  if (!["openai", "anthropic"].includes(apiFormat)) return failure("invalidUrl");
   if (typeof baseUrl !== "string" || baseUrl.length > 2048) return failure("invalidUrl");
   const address = baseUrl.trim();
   let url = "";
-  try { if (address || test) url = completionUrl(address); } catch { return failure("invalidUrl"); }
-  if (typeof model !== "string" || model.length > 256 || Boolean(url) !== Boolean(model.trim())) return failure("invalidModel");
+  try { if (address || test || list) url = completionUrl(list ? address.replace(/\/models\/?$/,"") : address, apiFormat); } catch { return failure("invalidUrl"); }
+  if (!list && (typeof model !== "string" || model.length > 256 || Boolean(url) !== Boolean(model.trim()))) return failure("invalidModel");
   if (!validKey(apiKey) || typeof clearApiKey !== "boolean") return failure("invalidKey");
-  return { ok: true, baseUrl: address, url, model: model.trim(),
-    apiKey: url && !clearApiKey ? apiKey.trim() || (current.url === url ? current.apiKey : "") : "" };
+  return { ok: true, baseUrl: address, url, apiFormat, model:list?"":model.trim(),
+    apiKey: url && !clearApiKey ? apiKey.trim() || (current.url === url && current.apiFormat===apiFormat ? current.apiKey : "") : "" };
 }
 
 function capabilityFor(config) {
@@ -35,9 +37,9 @@ export function publicConfig(config) {
   const capability = capabilityFor(config);
   const efforts = capability && !capability.invalid ? capability.efforts : [];
   return {
-    baseUrl: config.baseUrl, model: config.model, prompt: config.prompt, hasApiKey: Boolean(config.apiKey),
+    baseUrl: config.baseUrl, model: config.model, apiFormat: config.apiFormat, prompt: config.prompt, hasApiKey: Boolean(config.apiKey),
     revision: config.revision, reasoningEffort: efforts.includes(config.reasoningEffort) ? config.reasoningEffort : "",
-    efforts, reasoningInvalid: Boolean(capability?.invalid),
+    efforts, reasoningInvalid: Boolean(capability?.invalid), prices: config.prices ?? null,
   };
 }
 
@@ -54,7 +56,7 @@ async function load(path, validate, maxBytes = 128 * 1024) {
   }
 }
 
-async function atomicWrite(path, directory, data) {
+export async function atomicWrite(path, directory, data) {
   await mkdir(directory, { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
   try {
@@ -65,7 +67,7 @@ async function atomicWrite(path, directory, data) {
   }
 }
 
-function writeQueue() {
+export function writeQueue() {
   let tail = Promise.resolve();
   return (operation) => {
     const result = tail.then(operation);
@@ -165,6 +167,7 @@ export function createWorkspace(directory) {
       (value.prompt === undefined || validPrompt(value.prompt)) &&
       (value.revision === undefined || validRevision(value.revision)) &&
       (value.reasoningEffort === undefined || typeof value.reasoningEffort === "string") &&
+      (value.prices == null || validRates(value.prices)) &&
       (value.capability == null || (isObject(value.capability) && typeof value.capability.url === "string" &&
         typeof value.capability.model === "string" && validRevision(value.capability.revision) &&
         Array.isArray(value.capability.efforts) && value.capability.efforts.length <= 8 &&
@@ -192,7 +195,10 @@ export function createWorkspace(directory) {
       const next = modelForm(input, current);
       if (!next.ok) return next;
       if (input.prompt !== undefined && !validPrompt(input.prompt)) return failure("invalidPrompt");
-      const sameModel = current.url === next.url && current.model === next.model;
+      if (input.prices != null && !validRates(input.prices)) return failure("invalidRates");
+      const samePriceTarget = current.url === next.url && current.model === next.model && current.apiFormat === next.apiFormat;
+      const prices = next.url ? input.prices === undefined && samePriceTarget ? current.prices : input.prices : null;
+      const sameModel = current.url === next.url && current.model === next.model && current.apiKey === next.apiKey;
       const tested = getTestedCapability(input.capabilityToken, next, current.revision);
       const capability = tested ?? (sameModel ? capabilityFor(current) : null);
       const efforts = capability?.invalid ? [] : capability?.efforts ?? [];
@@ -203,11 +209,12 @@ export function createWorkspace(directory) {
       }
       const revision = current.revision + 1;
       const config = {
-        baseUrl: next.baseUrl, model: next.model, apiKey: next.apiKey, revision,
+        baseUrl: next.baseUrl, model: next.model, apiFormat: next.apiFormat, apiKey: next.apiKey, revision,
         reasoningEffort: efforts.includes(reasoningEffort) ? reasoningEffort : "",
         prompt: input.prompt === undefined ? current.prompt : normalizeText(input.prompt),
         hasLegacyPrompt: current.hasLegacyPrompt || oldForm,
         capability: capability ? { ...capability, revision } : null,
+        ...(prices ? { prices: { input: prices.input, output: prices.output } } : {}),
       };
       await atomicWrite(profile, directory, config);
       return { ok: true, config: publicConfig({ ...config, url: next.url }) };

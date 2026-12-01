@@ -17,6 +17,34 @@ const samples = ["daily-reply", "dev-csv"];
 const draft = "合成草稿 {{history}}\r\n包含 emoji 😀、引号 \" 与反斜杠 \\。";
 const editing = { kind: "editing", system: "测试系统指令", user: "草稿：{{draft}}\n历史：{{history}}" };
 const profileName = "model-profile.json";
+test("model catalog uses the form endpoint, protocol-bound key, bounded paging and no generation",async t=>{
+  const observed=[];
+  const f=await fixture(t,(request,res)=>{
+    observed.push(request);
+    if(request.path.includes("denied")){res.statusCode=403;res.end();return;}
+    if(request.path.includes("limited")){res.statusCode=429;res.end();return;}
+    if(request.path.includes("redirect")){res.writeHead(307,{location:"/v1/models"});res.end();return;}
+    if(request.path.includes("loop")){res.end(JSON.stringify({data:[],has_more:true,last_id:"same"}));return;}
+    if(request.path.includes("empty")){res.end('{"data":[]}');return;}
+    const second=request.path.includes("after_id");
+    res.end(JSON.stringify({data:second?["a","b"]:[{id:"c"},{id:"a"}],has_more:!second,last_id:"next"}));
+  });
+  const saved=await f.handlers.saveConfig({expectedRevision:0,model:"one",baseUrl:f.baseUrl,apiFormat:"anthropic",apiKey:"test-catalog-only"});
+  assert.ok(saved.ok);
+  const input={baseUrl:f.baseUrl+"/messages",apiFormat:"anthropic",expectedRevision:saved.config.revision};
+  const list=overrides=>f.handlers.listProviderModels({...input,...overrides});
+  assert.deepEqual((await list({})).models,["a","b","c"]);
+  assert.ok(observed[0].path.startsWith("/v1/models?"));assert.ok(observed[1].path.includes("after_id=next"));
+  assert.equal(observed[0].headers["x-api-key"],"test-catalog-only");
+  assert.equal((await list({apiFormat:"openai",baseUrl:f.baseUrl+"/other/v1/chat/completions"})).ok,true);
+  assert.equal(observed.at(-1).auth,undefined);assert.equal(observed.at(-1).path,"/v1/other/v1/models");
+  assert.deepEqual((await list({baseUrl:f.baseUrl+"/empty"})).models,[]);
+  for(const [segment,err] of [["denied","authorization"],["limited","rateLimit"],["loop","provider"],["redirect","provider"]]){
+    assert.equal((await list({baseUrl:f.baseUrl+"/"+segment})).error,err);
+  }
+  assert.equal((await list({expectedRevision:0})).error,"conflict");
+  assert.ok(observed.every(r=>r.method==="GET"&&r.body===null));
+});
 const workspaceName = "workspace.json";
 
 function respond(res, text = "合成改写结果", finish = "stop") {
@@ -41,9 +69,10 @@ async function fixture(t, route = (_job, res) => respond(res), timings) {
     try {
       let body = "";
       for await (const chunk of req) body += chunk;
-      const item = { body: JSON.parse(body), raw: body, auth: req.headers.authorization, path: req.url, closed: false };
+      const item = { body: body ? JSON.parse(body) : null, raw: body, method: req.method, headers: req.headers,
+        auth: req.headers.authorization, path: req.url, closed: false };
       res.on("close", () => { item.closed = true; });
-      calls.push(item);
+      if (req.method === "POST") calls.push(item);
       await route(item, res, calls.length);
     } catch {
       if (!res.destroyed) res.destroy();
@@ -52,7 +81,7 @@ async function fixture(t, route = (_job, res) => respond(res), timings) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
   const handlers = {};
-  const ctx = { dataDir: dir, handle(name, handler) { handlers[name] = handler; } };
+  const ctx = { dataDir: dir, readSettings: timings?.readSettings, handle(name, handler) { handlers[name] = handler; } };
   let stop = activate(ctx, timings);
   t.after(async () => {
     stop();
@@ -264,10 +293,65 @@ test("known effort uses exact URL and model plus OpenRouter metadata; default om
   assert.deepEqual(await discoverEfforts(router, signal), ["none", "low", "medium", "high", "xhigh"]);
   assert.equal(stub.mock.callCount(), 1);
   assert.deepEqual(await discoverEfforts({ ...router, model: "other/unknown" }, signal), []);
-  assert.equal(stub.mock.callCount(), 1);
+  assert.equal(stub.mock.callCount(), 2);
   const body = createBody(router, [], "high");
   assert.deepEqual(body.reasoning, { effort: "high" });
   assert.deepEqual(body.provider, { require_parameters: true });
+});
+
+test("compatible gateway advertises explicit reasoning levels and receives the selected level", async (t) => {
+  const f = await fixture(t, (call, res) => {
+    if (call.method === "GET") {
+      assert.equal(call.path, "/v1/models");
+      return res.end(JSON.stringify({ data: [
+        { id: "proxy/gemini", reasoning: true, supported_parameters: ["reasoning"],
+          supported_reasoning_levels: ["low", "medium", "no-such-level", "high"].map((effort) => ({ effort })) },
+      ] }));
+    }
+    respond(res);
+  });
+  const fields = { baseUrl: f.baseUrl, model: "proxy/gemini" };
+  const start = await f.handlers.startModelTest(fields);
+  const { result } = await f.terminal(start.id);
+  assert.deepEqual(result.efforts, ["low", "medium", "high"]);
+  const saved = await f.handlers.saveConfig({ ...fields, expectedRevision: 0, reasoningEffort: "low",
+    capabilityToken: result.capabilityToken });
+  assert.equal(saved.config.reasoningEffort, "low");
+  const trial = await f.handlers.startTrial({ draft });
+  assert.equal((await f.terminal(trial.id)).result.ok, true);
+  assert.equal(f.calls.at(-1).body.reasoning_effort, "low");
+});
+
+test("Claude Messages uses native auth, system instructions, metadata, and visible text blocks", async (t) => {
+  const f = await fixture(t, (call, res) => {
+    assert.equal(call.headers["x-api-key"], "demo-claude-key");
+    assert.equal(call.headers["anthropic-version"], "2023-06-01");
+    assert.equal(call.auth, undefined);
+    if (call.method === "GET") {
+      assert.equal(call.path, "/v1/models/claude-demo");
+      return res.end(JSON.stringify({ capabilities: { thinking: { types: { adaptive: { supported: true } } },
+        effort: { low: { supported: true }, high: { supported: true }, max: { supported: false } } } }));
+    }
+    assert.equal(call.path, "/v1/messages");
+    return res.end(JSON.stringify({ stop_reason: "end_turn",
+      content: [{ type: "thinking", thinking: "Private reasoning" }, { type: "text", text: "改写后的草稿" }] }));
+  });
+  const fields = { baseUrl: f.baseUrl, model: "claude-demo", apiFormat: "anthropic", apiKey: "demo-claude-key" };
+  const start = await f.handlers.startModelTest(fields);
+  const { result } = await f.terminal(start.id);
+  assert.deepEqual(result.efforts, ["low", "high"]);
+  assert.equal(f.calls.at(-1).body.thinking, undefined);
+  const saved = await f.handlers.saveConfig({ ...fields, expectedRevision: 0, reasoningEffort: "high",
+    capabilityToken: result.capabilityToken });
+  assert.equal(saved.config.apiFormat, "anthropic");
+  const preview = await f.handlers.previewTrial({ draft });
+  assert.deepEqual(preview.request.output_config, { effort: "high" });
+  assert.deepEqual(preview.request.thinking, { type: "adaptive" });
+  assert.ok(preview.request.system);
+  assert.ok(preview.request.messages.every(({ role }) => role !== "system"));
+  const trial = await f.handlers.startTrial({ draft });
+  assert.equal((await f.terminal(trial.id)).result.text, "改写后的草稿");
+  assert.deepEqual(f.calls.at(-1).body, preview.request);
 });
 
 test("provider errors are sanitized, timeout aborts the socket, and redirects are rejected", async (t) => {
@@ -469,4 +553,29 @@ test("page cancellation while starting releases the late returned ID and drains 
   } } }, "startBatch", {}, new AbortController().signal);
   assert.equal(finished.state, "done");
   assert.deepEqual(seen, [0, 2, 4, "release"]);
+});
+
+test("rewrite history is opt-in, local, and can be cleared", async (t) => {
+  let enabled = false;
+  const f = await fixture(t, undefined, { readSettings: async () => ({ saveRewriteHistory: enabled }) });
+  await f.handlers.saveConfig({ expectedRevision: 0, baseUrl: f.baseUrl, model: "fixture" });
+  const draft = "Fixture before";
+  async function rewrite() {
+    const started = await f.handlers.startTrial({ draft });
+    assert.equal(started.ok, true);
+    return until(async () => {
+      const state = await f.handlers.pollJob({ id: started.id });
+      return state.state === "done" && state.result;
+    });
+  }
+  assert.equal((await rewrite()).rewriteId, undefined);
+  assert.deepEqual((await f.handlers.listRewriteRecords({})).rewrites, []);
+  enabled = true;
+  const { rewriteId } = await rewrite();
+  assert.ok(rewriteId);
+  const { record } = await f.handlers.rewriteRecord({ id: rewriteId });
+  assert.equal(record.before, draft);
+  assert.ok(record.after);
+  assert.equal((await f.handlers.clearRewriteRecords({})).ok, true);
+  assert.deepEqual((await f.handlers.listRewriteRecords({})).rewrites, []);
 });

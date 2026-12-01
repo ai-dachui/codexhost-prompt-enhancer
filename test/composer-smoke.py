@@ -28,11 +28,16 @@ HTML = """<!doctype html>
     <div class="editor" data-codex-composer contenteditable="true" role="textbox"></div>
     <div class="row">
       <div data-composer-leading-controls><button data-composer-navigation-target="add-context">附件</button></div>
-      <button id="native-control">发送</button>
+      <div data-composer-trailing-controls style="display:flex;align-items:center;gap:6px"><button type="button" aria-label="语音">麦克风</button><span><button id="native-control" type="button" aria-label="发送">发送</button></span></div>
     </div>
   </div>
 </div>
 <div id="host"></div>
+<script>
+window.define=mod=>{const life=new AbortController();window.desktopLife=life;const dispose=mod.activate({
+ signal:life.signal,dom:{mount:(n,anchor,method)=>anchor[method](n)},navigate:{openThread:async id=>{if(window.testOpenThread)await window.testOpenThread(id)}}
+});life.signal.addEventListener('abort',dispose)};
+</script><script src="/desktop.js"></script>
 <script type="module">
 import { mount } from "/widget/index.mjs";
 const signal = new AbortController();
@@ -107,19 +112,34 @@ def workflow(page, other, url):
     editor = page.locator(".editor")
     enhance = widget.locator("[data-action=enhance]")
     expect(widget).to_have_attribute("data-aligned", "")
-    page.set_viewport_size({"width": 240, "height": 460})
+    toolbar = widget.locator(".pe-toolbar")
+    expect(toolbar.locator("button:visible")).to_have_count(1)
+    expect(toolbar.locator(".pe-trigger-label")).to_be_hidden()
+    expect(toolbar.locator(".pe-rail-glyph svg")).to_be_visible()
+    expect(enhance).to_have_accessible_name("Prompt 增强")
+    assert toolbar.bounding_box()["width"] == 34
+    slot=page.locator("[data-pe-submit-space]")
+    expect(slot).to_have_count(1)
+    bounds=slot.bounding_box();send=page.locator("#native-control").bounding_box()
+    assert bounds["x"]+bounds["width"]<=send["x"]+1
+    assert page.locator("[aria-label=语音]").bounding_box()["x"]<bounds["x"]
+    page.set_viewport_size({"width": 128, "height": 460})
     expect(widget).not_to_have_attribute("data-aligned", "")
     page.set_viewport_size({"width": 900, "height": 620})
     expect(widget).to_have_attribute("data-aligned", "")
-    h = widget.locator("[data-action=history]")
-    box = widget.locator("[data-action=context]")
-    history = widget.locator(".pe-history-row input")
+    launcher = page.locator(".pe-workbench > [data-wb=toggle]")
+    expect(launcher).to_be_visible()
+    options = page.locator("[data-rail-options]")
+    box = options.locator("[data-action=context]")
+    def open_options():
+        launcher.click()
+        page.locator("[data-tab-wb=settings]").click()
+    history = options.locator(".pe-history-row input")
     editor.fill("合成草稿")
-    h.focus()
-    h.press("Enter")
+    open_options()
     box.check()
-    h.press("Escape")
-    expect(h).to_be_focused()
+    page.locator("[data-wb=close]").click()
+    expect(launcher).to_be_focused()
     enhance.click()
     expect(history).to_have_count(2)
     assert page.evaluate("pe.calls.length") == 0
@@ -128,9 +148,13 @@ def workflow(page, other, url):
     expect(editor).to_contain_text("合成改写")
     assert page.evaluate("pe.calls[0].evidence") == [{"role": "assistant", "text": "会话甲合成回答"}]
 
-    widget.locator("[data-action=undo]").click()
+    expect(widget.locator(".pe-result-bar")).to_be_hidden()
+    launcher.click()
+    page.locator("[data-wb=restore-result]").click()
     expect(editor).to_have_text("合成草稿")
-    h.click()
+    open_options()
+    if not options.locator("details").evaluate("el=>el.open"):
+        options.locator("details summary").click()
     history.last.uncheck()
     enhance.click()
     expect(editor).to_contain_text("合成改写")
@@ -144,28 +168,30 @@ def workflow(page, other, url):
     assert page.evaluate("pe.calls.length") == 2
     expect(history.first).not_to_be_checked()
 
-    templates = widget.locator("[data-action=templates]")
+    templates = options.locator("[data-action=templates]")
     templates.click()
-    widget.locator('[data-catalog] input[value="without"]').check()
+    options.locator('[data-catalog] input[value="without"]').check()
     enhance.click()
     expect(widget.locator(".pe-result-bar")).to_contain_text("本次模板不附带聊天历史")
     request = page.evaluate("pe.calls[2]")
     assert request["template"] == {"kind": "saved", "id": "without"}
     assert "evidence" not in request
-    expect(templates).not_to_have_attribute("data-active", "")
+    expect(templates).to_have_attribute("data-active", "")
 
     # A session ID change on the same editor resets history, template and old result.
     page.evaluate("""() => {
       document.querySelector("[data-above-composer-portal]").dataset.aboveComposerConversationId="fixture-b";
       document.querySelector("[data-app-action-timeline-scroll]").dataset.responseAnnotationConversation="fixture-b";
     }""")
-    expect(h).not_to_have_attribute("data-active", "")
+    expect(box).to_be_checked()
+    expect(templates).to_have_attribute("data-active", "")
     expect(widget.locator("[data-action=result]")).to_be_hidden()
 
     editor.fill("合成取消草稿")
     page.evaluate("pe.delay = true")
     enhance.click()
-    expect(enhance).to_have_text("✦取消增强")
+    expect(enhance).to_have_accessible_name("取消增强")
+    expect(enhance.locator("svg")).to_be_hidden()
     page.wait_for_function("pe.calls.length===4")
     enhance.click()
     page.wait_for_function("pe.release.includes('4')")
@@ -193,7 +219,9 @@ def workflow(page, other, url):
     enhance.click()
     expect(editor).to_contain_text("改丙")
     assert page.evaluate("pe.atoms.every(node=>node.isConnected)")
-    widget.locator("[data-action=undo]").click()
+    expect(widget.locator(".pe-result-bar")).to_be_hidden()
+    launcher.click()
+    page.locator("[data-wb=restore-result]").click()
     expect(editor).to_contain_text("原丙")
     assert page.evaluate("pe.atoms.every(node=>node.isConnected)")
     assert page.evaluate("pe.send") == 0
@@ -206,6 +234,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source", nargs="?", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
+    global HTML
+    HTML = HTML.replace("get: async () => ({previewHistory:window.pe.preview}), onChange: () => () => {}",
+                        "get:async()=>({previewHistory:pe.preview,...(pe.preferences||{})}),set:async v=>{pe.preferences=v;pe.listener?.(v)},onChange:f=>{pe.listener=f;return ()=>{}}")
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=args.source))
     Thread(target=server.serve_forever, daemon=True).start()
     try:

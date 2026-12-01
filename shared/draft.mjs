@@ -1,21 +1,35 @@
 import { normalizeText } from "./settings.mjs";
+import { chatComposerRoot, desktopChat } from "./chat-desktop.mjs";
 
 export const EDITOR_SELECTOR = {
   web: '[data-cx-region="conversation"] [data-composer-input][role="textbox"][contenteditable="true"]',
   desktop: '[data-codex-composer][role="textbox"][contenteditable="true"]',
 };
 
+export function hasVisibleRequest(composer) {
+  return [...(composer?.querySelectorAll("[data-codex-composer-request],[data-codex-composer-request-navigation]") ?? [])]
+    .some(el=>!el.closest('[hidden],[inert],[aria-hidden="true"]') && el.getClientRects().length && el.ownerDocument.defaultView.getComputedStyle(el).visibility!=="hidden");
+}
+
 export function eligible(element, hostTarget) {
+  if (hostTarget === "desktop" && chatComposerRoot(element)) {
+    return desktopChat(element.ownerDocument)?.editor === element && element.getAttribute("aria-disabled") !== "true";
+  }
   const requestSelector = "[data-codex-composer-request], [data-codex-composer-request-navigation]";
   return element?.matches?.(EDITOR_SELECTOR[hostTarget] ?? EDITOR_SELECTOR.desktop) &&
     element.getClientRects().length > 0 &&
     !element.closest('[hidden], [aria-hidden="true"], [inert]') &&
     !element.closest(requestSelector) &&
-    !(hostTarget === "desktop" && element.closest("[data-codex-composer-root]")?.querySelector(requestSelector)) &&
+    !(hostTarget === "desktop" && hasVisibleRequest(element.closest("[data-codex-composer-root]"))) &&
     element.getAttribute("aria-disabled") !== "true";
 }
 
 export function activeDraft(doc, hostTarget, lastFocused) {
+  if(eligible(doc.activeElement,hostTarget))return doc.activeElement;
+  if (hostTarget === "desktop") {
+    const chat = desktopChat(doc);
+    if (chat) return chat.editor?.getAttribute("aria-disabled") === "true" ? null : chat.editor;
+  }
   const candidates = Array.from(doc.querySelectorAll(EDITOR_SELECTOR[hostTarget] ?? EDITOR_SELECTOR.desktop))
     .filter((element) => eligible(element, hostTarget));
   return candidates.find((element) => element === doc.activeElement) ||
@@ -33,7 +47,7 @@ export function readDraft(element, hostTarget) {
 
 export function captureDraft(element, hostTarget, signal) {
   const doc = element.ownerDocument;
-  const rootSelector = hostTarget === "web" ? '[data-cx-region="conversation"]' : "[data-codex-composer-root]";
+  const rootSelector = hostTarget === "web" ? '[data-cx-region="conversation"]' : "[data-codex-composer-root],form[data-chatgpt-composer]";
   const root = element.closest(rootSelector);
   const viewUrl = doc.location.href;
   const text = readDraft(element, hostTarget);
@@ -94,32 +108,41 @@ async function applyDraft(element, text, canApply, hostTarget, segment, editWatc
   const view = doc.defaultView;
   const selection = doc.getSelection();
   if (!view || !selection || !canApply()) return false;
-  element.focus({ preventScroll: true });
-  // Lexical can restore its previous caret asynchronously after a focus change.
-  if (hostTarget === "web") await new Promise((resolve) => setTimeout(resolve, 30));
-  if (!canApply()) return false;
-  const range = doc.createRange();
-  if (segment) {
-    range.setStart(segment.node, segment.start);
-    range.setEnd(segment.node, segment.end);
-  } else range.selectNodeContents(element);
-  const select = () => {
-    selection.removeAllRanges();
-    selection.addRange(range.cloneRange());
-  };
-  const hasSelection = () => {
-    if (selection.rangeCount !== 1 || selection.isCollapsed ||
-        !element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) return false;
-    if (!segment) return true;
-    const selected = selection.getRangeAt(0);
-    return selected.startContainer === segment.node && selected.endContainer === segment.node &&
-      selected.startOffset === segment.start && selected.endOffset === segment.end;
-  };
-  select();
-  await new Promise((resolve) => setTimeout(resolve, 45));
-  if (!canApply()) return false;
-  if (hostTarget === "web" && !hasSelection()) select();
-  if (!hasSelection() || (hostTarget === "desktop" && doc.activeElement !== element)) return false;
+  let interrupted=false;
+  const interrupt=()=>{interrupted=true;};
+  const guard=new view.AbortController();
+  for(const type of ["pointerdown","keydown"])doc.addEventListener(type,interrupt,{capture:true,signal:guard.signal});
+  view.addEventListener("blur",interrupt,{signal:guard.signal});
+  try {
+    element.focus({ preventScroll: true });
+    // Lexical can restore its previous caret asynchronously after a focus change.
+    if (hostTarget === "web") await new Promise((resolve) => setTimeout(resolve, 30));
+    if (interrupted || !canApply()) return false;
+    const range = doc.createRange();
+    if (segment) {
+      range.setStart(segment.node, segment.start);
+      range.setEnd(segment.node, segment.end);
+    } else range.selectNodeContents(element);
+    const select = () => {
+      selection.removeAllRanges();
+      selection.addRange(range.cloneRange());
+    };
+    const hasSelection = () => {
+      if (selection.rangeCount !== 1 || selection.isCollapsed ||
+          !element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) return false;
+      const selected = selection.getRangeAt(0);
+      if (!segment) return selected.toString()===range.toString();
+      return selected.startContainer === segment.node && selected.endContainer === segment.node &&
+        selected.startOffset === segment.start && selected.endOffset === segment.end;
+    };
+    select();
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    if (interrupted || !canApply()) return false;
+    // Some editors restore their caret after focus. Re-select only in the same
+    // focused, unchanged target and only if no user interaction intervened.
+    if (!hasSelection() && doc.activeElement===element && canApply()) select();
+    if (!hasSelection() || (hostTarget === "desktop" && doc.activeElement !== element)) return false;
+  }finally{guard.abort();}
 
   // Desktop's paste handler normalizes paragraph spacing. Use its native text
   // input route, which CodexHost also uses to insert harness command arguments.

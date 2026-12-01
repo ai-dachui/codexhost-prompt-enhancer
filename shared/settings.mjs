@@ -12,7 +12,7 @@ export function normalizeText(text) {
   return text.replace(/\r\n?/g, "\n");
 }
 
-export function completionUrl(baseUrl) {
+export function completionUrl(baseUrl, apiFormat = "openai") {
   const url = new URL(baseUrl);
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (!(url.protocol === "https:" || (url.protocol === "http:" && loopback)) ||
@@ -20,8 +20,10 @@ export function completionUrl(baseUrl) {
     throw new Error("invalidUrl");
   }
   url.pathname = url.pathname.replace(/\/+$/, "");
-  if (!url.pathname.endsWith("/chat/completions")) {
-    url.pathname = `${url.pathname === "/" ? "/v1" : url.pathname}/chat/completions`;
+  const route = apiFormat === "anthropic" ? "/messages" : "/chat/completions";
+  if (!url.pathname.endsWith(route)) {
+    if (url.pathname.endsWith("/messages") || url.pathname.endsWith("/chat/completions")) throw new Error("invalidUrl");
+    url.pathname = `${url.pathname === "/" ? "/v1" : url.pathname}${route}`;
   }
   return url.href;
 }

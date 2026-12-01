@@ -1,19 +1,27 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { echoesEvidence, validateEvidence } from "../shared/context.mjs";
 import { normalizeText } from "../shared/settings.mjs";
-import { failure, FIXTURE_HISTORY, renderMessages, resolveTemplate, validDraft } from "../shared/templates.mjs";
+import {
+  failure, FIXTURE_HISTORY, renderMessages, resolveTemplate, validDraft,
+} from "../shared/templates.mjs";
 import { createJobs } from "./jobs.mjs";
-import { complete, createBody, effectiveEffort } from "./provider.mjs";
+import { complete, createBody, effectiveEffort, listProviderModels } from "./provider.mjs";
 import { createWorkspace, modelForm, publicConfig } from "./workspace.mjs";
+import { registerWorkbench } from "./library.mjs";
+import { tokenCounter } from "./tokens.mjs";
+import { createRewriteLog } from "./rewrite-log.mjs";
+import { pricedUsage } from "./usage.mjs";
 
 const FIXED_TEST = [{ role: "user", content: "Reply with just the word OK." }];
 
 export function activate(ctx, timings = {}) {
   const { modelMs = 90000, testMs = 20000 } = timings;
   const storage = createWorkspace(ctx.dataDir);
+  const rewrites = createRewriteLog(ctx.dataDir);
   const jobs = createJobs(timings);
   const receipts = new Map();
   let closed = false;
+  const stopping=new AbortController();
 
   function handle(name, method) {
     ctx.handle(name, async (input) => {
@@ -51,8 +59,15 @@ export function activate(ctx, timings = {}) {
     if (!resolved.ok) return resolved;
     const rendered = renderMessages(resolved.template, draft, evidence);
     if (!rendered.ok) return rendered;
-    return { ok: true, templateId: resolved.template.id, usedHistory: rendered.usedHistory,
-      request: createBody(config, rendered.messages, effectiveEffort(config)), providerRevision: config.revision };
+    const request = createBody(config, rendered.messages, effectiveEffort(config));
+    const templateName = resolved.template.name ?? "当前编辑";
+    const audit = {
+      request, templateName, usedHistory: rendered.usedHistory,
+      apiFormat: config.apiFormat, endpoint: config.url,
+      digest: createHash("sha256").update(JSON.stringify([config.url, config.revision, space.revision, request])).digest("hex"),
+    };
+    return { ok: true, templateId: resolved.template.id, templateName, usedHistory: rendered.usedHistory, request,
+      providerRevision: config.revision, audit };
   }
 
   async function execute(config, body, signal, enhancement = false) {
@@ -65,14 +80,29 @@ export function activate(ctx, timings = {}) {
     return result;
   }
 
+  function saveRewrite(source, config, templateName, before, result, after, signal) {
+    return Promise.resolve(ctx.readSettings?.()).then(settings => settings?.saveRewriteHistory === true && rewrites.append({
+      source, templateName, model: result.model ?? config.model, before, after,
+      durationMs: result.durationMs, usage: pricedUsage(result.usage, config.prices) ?? null,
+    }, signal)).catch(() => undefined);
+  }
+
   function startOne(kind, input, config, prepared) {
     if (!prepared.ok) return prepared;
     return jobs.start(kind, input.runId, async (permit, signal) => {
+      const { audit } = prepared;
       const result = await permit(() => execute(config, prepared.request, signal, true));
-      return { ...result, providerRevision: config.revision, templateId: prepared.templateId, usedHistory: prepared.usedHistory };
+      const meta = { providerRevision: config.revision, templateId: prepared.templateId, usedHistory: prepared.usedHistory };
+      if (!result.ok) return { ...result, ...meta, ...(audit ? { audit } : {}) };
+      const before = normalizeText(kind === "enhance" ? input.text : input.draft);
+      const rewriteId = await saveRewrite(kind, config, prepared.templateName, before, result, result.text, signal);
+      return { ...result, ...meta, audit, ...(rewriteId ? { rewriteId } : {}) };
     });
   }
 
+  registerWorkbench(ctx, handle);
+  const counter = tokenCounter();
+  handle("countWorkbenchTokens", input => counter.count(input));
   handle("getConfig", async () => ({ ok: true, config: publicConfig(await storage.readConfig()) }));
   handle("saveConfig", (input) => storage.saveConfig(input, getReceipt));
   handle("getWorkspace", async (input) => {
@@ -82,7 +112,27 @@ export function activate(ctx, timings = {}) {
     return { ok: true, workspace: { revision: space.revision, defaultTemplateId: space.defaultTemplateId, templates } };
   });
   handle("editWorkspace", storage.editSpace);
+  handle("listRewriteRecords", async () => ({
+    ok: true, rewrites: await rewrites.list(), enabled: (await ctx.readSettings?.())?.saveRewriteHistory === true,
+  }));
+  handle("clearRewriteRecords", async () => {
+    await rewrites.clear();
+    return { ok: true };
+  });
+  handle("rewriteRecord", async ({ id }) => {
+    const row = await rewrites.get(id);
+    return row ? { ok: true, record: row } : failure("expired");
+  });
+  handle("markRewriteApplied", async ({ id, before, after }) => {
+    return { ok: await rewrites.applied(id, before, after) };
+  });
 
+  handle("listProviderModels", async input=>{
+    const saved=await storage.readConfig();
+    if(input.expectedRevision!==saved.revision)return failure("conflict");
+    const config=modelForm(input,saved,{list:true});
+    return config.ok ? listProviderModels(config,stopping.signal) : config;
+  });
   handle("startModelTest", async (input) => {
     const existing = jobs.existing("model", input.runId);
     if (existing) return existing;
@@ -91,19 +141,18 @@ export function activate(ctx, timings = {}) {
     if (!config.ok) return config;
     const requested = input.reasoningEffort ?? "";
     const previous = getReceipt(input.capabilityToken, config, saved.revision);
-    const efforts = previous?.efforts ?? (config.url === saved.url && config.model === saved.model ? publicConfig(saved).efforts : []);
+    const efforts = previous?.efforts ?? (config.url === saved.url && config.model === saved.model && config.apiKey === saved.apiKey
+      ? publicConfig(saved).efforts : []);
     if (typeof requested !== "string" || (requested && !efforts.includes(requested))) return failure("reasoningUnsupported");
     return jobs.start("model", input.runId, async (permit, signal) => {
-      const body = createBody(config, FIXED_TEST, requested);
+      const body = createBody({ ...config, capability: { url: config.url, model: config.model, efforts } }, FIXED_TEST, requested);
       const result = await permit(() => complete(config, body, signal, testMs, true));
       if (signal.aborted) return failure("cancelled");
       return result.ok ? { ...result, capabilityToken: addReceipt(config, saved.revision, result.efforts) } : result;
     });
   });
 
-  handle("startEnhance", async (input) => {
-    const existing = jobs.existing("enhance", input.runId);
-    if (existing) return existing;
+  async function prepareEnhancement(input) {
     if (!validDraft(input.text)) return failure("invalidDraft");
     const evidence = validateEvidence(input.evidence);
     if (!evidence.ok) return failure("invalidContext");
@@ -111,7 +160,22 @@ export function activate(ctx, timings = {}) {
     const ready = setup(config);
     if (!ready.ok) return ready;
     const space = await storage.readSpace(config);
-    return startOne("enhance", input, config, prepare(config, space, { draft: input.text, template: input.template }, evidence.evidence, false));
+    return { config, prepared: prepare(config, space, { draft: input.text, template: input.template }, evidence.evidence, false) };
+  }
+
+  handle("previewEnhancement", async (input) => {
+    const next = await prepareEnhancement(input);
+    if (!next.prepared?.ok) return next.prepared ?? next;
+    return next.prepared.audit ? { ok: true, audit: next.prepared.audit } : failure("invalidTemplate");
+  });
+
+  handle("startEnhance", async (input) => {
+    const existing = jobs.existing("enhance", input.runId);
+    if (existing) return existing;
+    const next = await prepareEnhancement(input);
+    if (!next.prepared?.ok) return next.prepared ?? next;
+    if (input.previewDigest !== undefined && input.previewDigest !== next.prepared.audit?.digest) return failure("previewChanged");
+    return startOne("enhance", input, next.config, next.prepared);
   });
 
   async function prepareTrial(input) {
@@ -138,6 +202,7 @@ export function activate(ctx, timings = {}) {
     const existing = jobs.existing("trial", input.runId);
     if (existing) return existing;
     const trial = await prepareTrial(input);
+    if (trial.prepared?.ok && input.previewDigest !== undefined && input.previewDigest !== trial.prepared.audit?.digest) return failure("previewChanged");
     return trial.prepared ? startOne("trial", input, trial.config, trial.prepared) : trial;
   });
 
@@ -177,18 +242,25 @@ export function activate(ctx, timings = {}) {
     }
     if (chosen.size > 4 || chosen.size * samples.length > 40) return failure("batchLimit");
     const items = [];
-    const bodies = [];
+    const requests = [];
     for (const sampleId of samples) {
       const sample = space.samples.find((item) => item.id === sampleId);
       if (!sample) return failure("sampleMissing");
       for (const [templateId, template] of chosen) {
-        const rendered = renderMessages(template, normalizeText(sample.draft));
+        const before = normalizeText(sample.draft);
+        const rendered = renderMessages(template, before);
         if (!rendered.ok) return rendered;
         items.push({ index: items.length, sampleId, templateId });
-        bodies.push(createBody(config, rendered.messages, effectiveEffort(config)));
+        requests.push({ before, templateName: template.name ?? "当前编辑",
+          body: createBody(config, rendered.messages, effectiveEffort(config)) });
       }
     }
-    return jobs.start("batch", input.runId, (index, signal) => execute(config, bodies[index], signal, true), items);
+    return jobs.start("batch", input.runId, async (index, signal) => {
+      const { before, templateName, body } = requests[index];
+      const result = await execute(config, body, signal, true);
+      if (result.ok) await saveRewrite("batch", config, templateName, before, result, result.text, signal);
+      return result;
+    }, items);
   });
 
   handle("pollJob", jobs.poll);
@@ -198,7 +270,9 @@ export function activate(ctx, timings = {}) {
   handle("releaseEnhance", jobs.release);
   return () => {
     closed = true;
+    stopping.abort();
     receipts.clear();
+    counter.close();
     jobs.close();
   };
 }

@@ -8,6 +8,7 @@
     "en": "Prompt++",
     "zh-CN": "Prompt++"
   },
+  "icon": "assets/prompt-plus.png",
   "description": {
     "en": "Rewrite chat drafts, test templates, reuse saved prompts, and navigate long conversations.",
     "zh-CN": "原位改写聊天草稿、试跑模板、复用已收藏的提示词，并用小地图和书签导航长对话。"

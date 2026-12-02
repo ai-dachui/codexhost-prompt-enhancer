@@ -17,6 +17,9 @@ def package(output):
     declared_settings = {item["key"] for item in manifest.get("settingsSchema", [])}
     assert not (personal_settings & declared_settings), "Personal-edition settings in public package"
     files = {"manifest.json", "README.md", "CHANGELOG.md", "LICENSE"}
+    if icon := manifest.get("icon"):
+        assert (ROOT / icon).stat().st_size <= 128 * 1024
+        files.add(icon)
     if "desktop" in manifest:
         files.add(manifest["desktop"]["script"])
     files.update(manifest.get("screenshots", []))

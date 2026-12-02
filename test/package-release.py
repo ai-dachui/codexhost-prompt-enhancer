@@ -12,6 +12,10 @@ def package(output):
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifestVersion"] == 2
     assert manifest["id"] == "codexhost-prompt-enhancer"
+
+    personal_settings = {"showPromptSelection", "showSecondBrainSelection"}
+    declared_settings = {item["key"] for item in manifest.get("settingsSchema", [])}
+    assert not (personal_settings & declared_settings), "Personal-edition settings in public package"
     files = {"manifest.json", "README.md", "CHANGELOG.md", "LICENSE"}
     if "desktop" in manifest:
         files.add(manifest["desktop"]["script"])

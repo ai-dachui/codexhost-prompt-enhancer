@@ -282,9 +282,11 @@ export function identityHolds(editor, hostTarget, identity) {
   return next.ok && next.sessionId === identity.sessionId && next.container === identity.container;
 }
 
-export function sameMessages(container, items) {
+export function sameMessages(container, items, chatSessionId) {
   if (container && items.some(item => item.chatDesktop)) {
-    const current = new Map(chatMessages(container).map(item => [item.key, item]));
+    const verified = verifiedChatHistory(container, chatSessionId);
+    if (!verified) return false;
+    const current = new Map(verified.map(item => [item.key, item]));
     return items.every(item => current.get(item.key)?.node === item.node &&
       current.get(item.key).text === (item.sourceText ?? item.text));
   }
@@ -295,10 +297,43 @@ export function sameMessages(container, items) {
 export function readScopedContext(editor, hostTarget) {
   const identity = inspectIdentity(editor, hostTarget);
   if (!identity.ok) return { ok: false, reason: "unrecognized" };
-  const recent = takeRecent(identity.source === "chatgpt" ? chatMessages(identity.container) :
-    hostTarget === "web" ? collectWeb(identity.container) : collectDesktop(identity.container));
+  const items = identity.source === "chatgpt" ? verifiedChatHistory(identity.container, identity.sessionId) :
+    hostTarget === "web" ? collectWeb(identity.container) : collectDesktop(identity.container);
+  if (!items) return { ok: false, reason: "unrecognized" };
+  const recent = takeRecent(items);
   if (!recent.items.length) return { ok: false, reason: recent.reason };
   return { ok: true, identity, items: recent.items };
+}
+
+const CHAT_OWNER_ATTRIBUTES = ["data-chatgpt-selection-conversation-id", "data-response-annotation-conversation"];
+const CHAT_OWNER_SELECTOR = CHAT_OWNER_ATTRIBUTES.map(name => "[" + name + "]").join(",");
+
+function chatOwners(node) {
+  return CHAT_OWNER_ATTRIBUTES.map(name => node.getAttribute(name))
+    .filter(Boolean).map(value => value.replace(/^chatgpt:/, ""));
+}
+
+function verifiedChatHistory(container, sessionId) {
+  if (!container || !sessionId || sessionId === "new" || sessionId.startsWith("draft-")) return null;
+  const transcriptId = container.getAttribute("data-chatgpt-conversation-selection-target");
+  if (transcriptId && transcriptId !== sessionId) return null;
+  // A visible turn list supports local navigation, but each message needs
+  // ownership proof before any text in that list can be sent to a provider.
+  const conflicting = [...container.querySelectorAll(CHAT_OWNER_SELECTOR)].some(mark =>
+    shown(mark) && !mark.closest('[data-rail-chat-transcript],[role="dialog"]') &&
+    chatOwners(mark).some(owner => owner !== sessionId));
+  if (conflicting) return null;
+  const items = chatMessages(container);
+  const allProven = items.every(({ node }) => {
+    let hasOwner = transcriptId === sessionId;
+    for (let mark = node; mark && mark !== container; mark = mark.parentElement) {
+      const owners = chatOwners(mark);
+      if (owners.some(owner => owner !== sessionId)) return false;
+      if (owners.includes(sessionId)) hasOwner = true;
+    }
+    return hasOwner;
+  });
+  return allProven ? items : null;
 }
 
 function chatMessages(container) {

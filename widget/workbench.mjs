@@ -708,7 +708,7 @@ export function mountWorkbench(root, api, signal, editorFor, composing, busy, en
     }
     refreshShortcut();
   }
-  sync();return {sync,open,close,placeLauncher,launcher,shortcut,
+  sync();return {sync,open,close,placeLauncher,launcher,shortcut,notify,
     fallbackAccess(value){needsFallback=value;$("run").hidden=!value&&!shortcut();},
     resultActions(canUndo,canView){$("restore-result").hidden=!canUndo;$("show-result").hidden=!canView;},
     bindResults(restore,show){

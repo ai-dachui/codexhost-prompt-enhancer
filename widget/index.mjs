@@ -289,8 +289,7 @@ export function mount(root, api) {
     historyRows.scrollTop = scrollTop;
   }
 
-  function setHistory(editor) {
-    const recent = readScopedContext(editor, hostTarget);
+  function setHistory(editor, recent = readScopedContext(editor, hostTarget)) {
     const previous = historySnapshot;
     historySnapshot = recent.ok ? recent.items : [];
     // An exclusion also sticks when the Host re-renders the same original message.
@@ -303,12 +302,11 @@ export function mount(root, api) {
     renderHistory();
   }
 
-  function snapshotMatches(editor) {
-    const recent = readScopedContext(editor, hostTarget);
+  function snapshotMatches(editor, recent = readScopedContext(editor, hostTarget)) {
     const items = recent.ok ? recent.items : [];
     return items.length === historySnapshot.length && items.every((item, index) =>
       item.key === historySnapshot[index].key && item.text === historySnapshot[index].text) &&
-      sameMessages(historyIdentity.container, historySnapshot);
+      sameMessages(historyIdentity.container, historySnapshot, historyIdentity.sessionId);
   }
 
   function openHistory(editor) {
@@ -566,12 +564,14 @@ export function mount(root, api) {
     const runSignal = operation.controller.signal;
     const snapshot = captureDraft(editor, hostTarget, runSignal);
     const isCurrent = () => run === operation && !signal.aborted && !runSignal.aborted;
-    const stillHere = () => isCurrent() && sameBoundary(origin, boundary(getEditor())) && identityHolds(editor, hostTarget, identity);
+    const stillHere = () => isCurrent() && sameBoundary(origin, boundary(getEditor())) &&
+      (identity.source === "chatgpt" || identityHolds(editor, hostTarget, identity));
     let held;
     let usedHistory = false;
     let historyOmitted = false;
     const sameView = () => stillHere() && !composing.has(editor) && referencesIntact(editor, plan.locks) &&
-      (!usedHistory || sameMessages(identity.container, held));
+      (!usedHistory || (identityHolds(editor, hostTarget, identity) &&
+        sameMessages(identity.container, held, identity.sessionId)));
     const canApply = () => snapshot.unchanged() && sameView();
     if (previewOnly) {
       requestView = { kind: "preview", message: "正在生成请求预览…" };
@@ -597,19 +597,29 @@ export function mount(root, api) {
         }
       }
       const template=selected?{kind:"saved",id:selected}:{kind:"default"};
-      if(useHistory){
+      // Reload ownership after the catalog request. Never send a saved
+      // selection whose transcript has become ambiguous during the wait.
+      const chatHistory = identity.source === "chatgpt" && preferHistory
+        ? (useHistory && historyIdentity && identityHolds(editor, hostTarget, identity)
+          ? readScopedContext(editor, hostTarget) : { ok: false, reason: "unrecognized" })
+        : null;
+      if(chatHistory && !chatHistory.ok){
+        clearHistory();
+        if(chatHistory.reason === "unrecognized")workbench.notify(strings.historyOwnershipSkipped);
+      } else if(useHistory && historyIdentity){
         const chosen = catalog.templates.find(t=>t.id===(selected??catalog.defaultTemplateId));
         if (!chosen) return show("templateMissing");
         if (!chosen.acceptsHistory) {
           historyOmitted = true;
-        } else if ((preview || historyReviewed) && historySnapshot && !snapshotMatches(editor)) {
+        } else if ((preview || historyReviewed) && historySnapshot &&
+          !snapshotMatches(editor, chatHistory ?? undefined)) {
           openHistory(editor);
           return show("historyChanged");
         } else if (preview && !historyReviewed) {
           openHistory(editor);
           return show("reviewHistory");
         } else {
-          if (!historyReviewed || !historySnapshot) setHistory(editor);
+          if (!historyReviewed || !historySnapshot) setHistory(editor, chatHistory ?? undefined);
           held = selectedHistory();
         }
       }

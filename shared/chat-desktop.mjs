@@ -88,9 +88,11 @@ export function desktopChat(doc) {
   }
   if (!form && !container) return null;
   const target = container?.getAttribute("data-chatgpt-conversation-selection-target");
-  // During navigation these can describe different chats for one render.
-  if (id && target && target !== id) return null;
+  // During navigation the old transcript can outlive its composer binding.
+  // The typed composer still supports a draft-only rewrite.
+  if (id && target && target !== id) container = undefined;
   const editors = formId ? [...form.querySelectorAll(EDITABLE)].filter(visible) : [];
+  const sessionId = id || target || "";
   return { form, container, editor: editors.length === 1 ? editors[0] : null,
-    source: "chatgpt", sessionId: target || id || "", anchor: container || form };
+    source: "chatgpt", sessionId, anchor: container || form };
 }

@@ -391,6 +391,15 @@ function chatNavigation(container, messages) {
 }
 
 export function workbenchSurface(doc, editor, hostTarget) {
+  if (hostTarget === "web") {
+    if (!eligible(editor, "web")) return null;
+    const form = editor.closest('[data-cx-region="conversation"]');
+    if (!form) return null;
+    const identity = webIdentity(editor);
+    const container = identity.ok ? identity.container : null;
+    return {source:"host-web", editor, form, container, sessionId: identity.sessionId || "",
+      messages: () => container ? collectWeb(container) : []};
+  }
   if (hostTarget !== "desktop") return null;
   const chat = desktopChat(doc);
   if (!chat?.container && !chat?.sessionId) {

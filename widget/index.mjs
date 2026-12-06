@@ -383,14 +383,13 @@ export function mount(root, api) {
     const before = currentBoundary;
     currentBoundary = boundary(editor);
     workbench.sync();
-    action("insert-prompt").hidden = hostTarget!=="desktop" || !editor?.closest("form[data-chatgpt-composer],[data-codex-composer-root]");
+    action("insert-prompt").hidden = !currentBoundary.container;
     widget.hidden = !editor && hostTarget !== "desktop";
       historyButton.hidden = !editor;
       templateButton.hidden = !desktop&&!editor;
     if (before && !sameBoundary(before, currentBoundary)) {
       run?.controller.abort();
       run = undefined;
-      if(!desktop)templateId = undefined;
       menu = status = "";
       result = undefined;
       requestView = lastAudit = undefined;
@@ -483,7 +482,7 @@ export function mount(root, api) {
     const enabled=historyToggle.checked;
     const editor = getEditor();
     clearHistory();
-    if(desktop){preferHistory=enabled;void saveChoice("useRecentChatHistory",enabled);}
+    preferHistory=enabled;void saveChoice("useRecentChatHistory",enabled);
     if (enabled) {
       const identity = inspectIdentity(editor, hostTarget);
       if (identity.ok) {
@@ -801,14 +800,13 @@ export function mount(root, api) {
   let lastSettings={};
   function applyChoices(settings){
     lastSettings=settings;
-    if(!desktop)return;
     const next=typeof settings.lastEnhanceTemplateId==="string"?settings.lastEnhanceTemplateId:"";
     if((templateId||"")!==next){templateId=next||undefined;requestView=undefined;renderCatalog();}
     const enabled=settings.useRecentChatHistory===true;
     if(preferHistory!==enabled){preferHistory=enabled;clearHistory();bindPreferredHistory(getEditor());}
   }
   async function saveChoice(key,value,expected){
-    if(!desktop||savingChoice)return;
+    if(savingChoice)return;
     savingChoice=true;prefSequence++;
     const note=$("[data-option-status]");note.hidden=true;
     const write=async()=>{

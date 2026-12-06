@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "codexhost-prompt-enhancer",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "repository": "https://github.com/ai-dachui/codexhost-prompt-enhancer",
   "author": "dachui",
   "name": {

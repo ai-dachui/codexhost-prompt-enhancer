@@ -14,10 +14,10 @@ import { createQuestionPreview } from "./question-preview.mjs";
 import { readingKey, revealStart, transcriptFrame, visualRows } from "./reading-position.mjs";
 import { railGlyph, toolIcon } from "../shared/rail.mjs";
 
-const toolsByTab={library:"提示词库",chat:"小地图",settings:"增强选项"};
-
 export function mountWorkbench(root, api, signal, editorFor, composing, busy, enhanceOptions) {
   const doc=root.ownerDocument, win=doc.defaultView, listen={signal};
+  const hasMap=api.hostTarget==="desktop";
+  const toolsByTab={library:"提示词库",...(hasMap?{chat:"小地图"}:{}),settings:"增强选项"};
   const shell=doc.createElement("section");
   shell.className="pe pe-workbench";
   shell.innerHTML=`
@@ -543,7 +543,7 @@ export function mountWorkbench(root, api, signal, editorFor, composing, busy, en
     void checkSource();
     const next=surface();
     const editor=editorFor(), url=doc.location.href;
-    shell.hidden = api.hostTarget!=="desktop";
+    shell.hidden = !hasMap && !editor;
     $("manual").hidden = shell.hidden || Boolean(editor);
     if(lastUrl===url && lastEditor===editor && sameChat(next,current)){
       if(tracking && checkRegion && ((tab==="chat"&&!$("panel").hidden) || (mapRegion && (!mapRegion.isConnected || mapOwner!==mapRegion.getAttribute("data-chatgpt-conversation-selection-target"))) || (!mapRegion && !current?.container)))scheduleScan();
@@ -555,7 +555,7 @@ export function mountWorkbench(root, api, signal, editorFor, composing, busy, en
     close(); forget(keepIndex); current=next;
     watch?.disconnect();scrollTarget?.removeEventListener("scroll",highlight,true);
     stopTimer();
-    if(current?.container){
+    if(hasMap && current?.container){
       observed=current.container;
       watch=new win.MutationObserver(records=>{
         if(records.every(r=>current?.editor?.contains(r.target)))return;
@@ -564,7 +564,7 @@ export function mountWorkbench(root, api, signal, editorFor, composing, busy, en
       observeMessages(watch,observed);
       scrollTarget=doc;scrollTarget.addEventListener("scroll",highlight,{capture:true,signal});
     }
-    scan(true);void loadMarks();
+    if(hasMap){scan(true);void loadMarks();}
     if(reopen)open(tab);
     return true;
   }
@@ -634,12 +634,12 @@ export function mountWorkbench(root, api, signal, editorFor, composing, busy, en
     header(toolsByTab[next]||"聊天工具");
     for(const pane of shell.querySelectorAll("[data-pane-wb]"))pane.hidden=pane.dataset.paneWb!==next;
     if(next==="library"){bindInsert();library.open(scope);}
-    if(next==="chat"){scan(true);void loadMarks();}
+    if(next==="chat" && hasMap){scan(true);void loadMarks();}
     if(next==="settings" && enhanceOptions)enhanceOptions.dispatchEvent(new win.Event("pe-options-open"));
 
   }
   function open(next="library",from=launcher) {
-    sync();if(shell.hidden)return;
+    sync();if(shell.hidden || (next==="chat"&&!hasMap))return;
     opener=from;
     followReading=true;
     $("panel").hidden=false;$("toggle").setAttribute("aria-expanded","true");
@@ -684,7 +684,7 @@ export function mountWorkbench(root, api, signal, editorFor, composing, busy, en
     header($("heading").textContent,$("total").textContent||null,childView);
     const name=String(value?.promptLibraryScope||"本机个人库").trim()||"本机个人库";
     if(name===scope)return;
-    scope=name;localMarks=new WeakMap();forget();if(!$("panel").hidden)setTab(tab);else void loadMarks();
+    scope=name;localMarks=new WeakMap();forget();if(!$("panel").hidden)setTab(tab);else if(hasMap)void loadMarks();
   }
   let observedSettings=false;
   const off=api.storage.onChange(value=>{observedSettings=true;settings(value);});
@@ -693,11 +693,9 @@ export function mountWorkbench(root, api, signal, editorFor, composing, busy, en
     watch?.disconnect();scrollTarget?.removeEventListener("scroll",highlight,true);clearTimeout(timer);clearTimeout(toast);
     if(renderFrame)win.cancelAnimationFrame(renderFrame);off?.();forget();shell.remove();
   },{once:true});
-  if(api.hostTarget==="desktop"){
-    const options=shell.querySelector("[data-rail-options]");
-    options.replaceChildren(enhanceOptions);
-    options.hidden=false;
-  }
+  const options=shell.querySelector("[data-rail-options]");
+  options.replaceChildren(enhanceOptions);
+  options.hidden=false;
   function placeLauncher(shape,toolbar){
     if(shape){
       shell.dataset.railStyle=shape;
